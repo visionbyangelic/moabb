@@ -109,6 +109,16 @@ class TestMotorImagery(unittest.TestCase):
         ep2, _, _ = paradigm.get_data(datasetB, subjects=[1], return_epochs=True)
         assert ep1.info["ch_names"] == ep2.info["ch_names"]
 
+    def test_MotorImagery_is_valid_without_n_classes(self):
+        paradigm = MotorImagery(events=["left_hand", "right_hand"])
+        for events, valid in [
+            (["left_hand", "right_hand"], True),
+            (["right_hand", "feet"], True),
+            (["feet", "tongue"], False),
+        ]:
+            dataset = FakeDataset(paradigm="imagery", event_list=events)
+            assert paradigm.is_valid(dataset) is valid
+
     def test_motor_imagery_events_without_n_classes(self):
         dataset = FakeDataset(
             paradigm="imagery", event_list=["left_hand", "right_hand", "feet"]
@@ -1140,6 +1150,15 @@ class TestFixedIntervalWindowsProcessing:
         assert len(X) == len(X0)
         np.testing.assert_allclose(X[0], eeg[:, :101])
 
+    def test_samples_properties_not_truncated(self):
+        paradigm = FixedIntervalWindowsProcessing(
+            length=2.3, stride=4.6, start_offset=5.1, stop_offset=9.7, resample=100
+        )
+        assert paradigm.length_samples == 230
+        assert paradigm.stride_samples == 460
+        assert paradigm.start_offset_samples == 510
+        assert paradigm.stop_offset_samples == 970
+
     def test_processing(self):
         processings = [
             FixedIntervalWindowsProcessing(length=0.51, stride=0.27, resample=99),
@@ -1182,8 +1201,8 @@ class TestFixedIntervalWindowsProcessing:
                     assert isinstance(raw, BaseRaw)
                 n_times = int(55.4 * 128)
                 n_epochs = ceil(
-                    (n_times - int(processing.length * 128))
-                    / int(processing.stride * 128)
+                    (n_times - round(processing.length * 128))
+                    / round(processing.stride * 128)
                 )  # no start/stop offset
                 assert n_epochs == len(epochs)
                 # should raise error

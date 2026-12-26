@@ -7,7 +7,7 @@
 .. currentmodule:: moabb
 
 What's new
-===
+==========
 
 .. NOTE: there are 3 separate sections for changes, based on type:
 
@@ -22,8 +22,33 @@ Version 1.9  (Source - GitHub)
 
 Enhancements
 ~~~~~~~~~~~~
-- Add :class:`~moabb.pipelines.cross_system.RecentredMDMM` to the cross-system benchmark (:gh:`1406` by `Angelic Charles`_): it recenters each subject's covariance matrices by their Riemannian mean before estimating the masked-mean class centroids, and recenters the held-out subject's trials by their own unlabelled mean before classifying them. The plain masked-mean classifier stays in the tutorial for now: on heterogeneous real data its masked-mean descent does not converge, and recentering is what makes it run.
-- Add :class:`~moabb.pipelines.cross_system.TranscendedMDM` to the cross-system benchmark (:gh:`1406` by `Angelic Charles`_): it augments each trial's covariance matrix to the full channel union: the recorded block is kept as it is, with an identity matrix on the channels the system does not record, following the dimensionality matching step of dimensionality transcending, and classifies the augmented matrices with an ordinary minimum distance to mean. When ``subject`` metadata is given it also matches the transcended matrices statistically per subject (recenter by the subject's Riemannian mean, then stretch its dispersion to one), the part of Riemannian Procrustes analysis that needs no labels. The rotation step is left out because it needs labelled trials from the held-out system, and there are none at prediction time.
+- Add :class:`~moabb.pipelines.cross_system.RecentredMDMM` and :class:`~moabb.pipelines.cross_system.TranscendedMDM` for leave-one-device-out transfer. The first recenters each subject's covariance matrices before estimating masked class means. The second uses an identity matrix on unrecorded channels and optionally matches dispersion by subject (:gh:`1406` by `Angelic Charles`_).
+- Add ``error_score`` to :func:`moabb.benchmark`: with a number such as ``numpy.nan``, a pipeline that fails in ``fit`` no longer stops the benchmark. :func:`moabb.analysis.meta_analysis.compute_dataset_statistics` leaves missing scores out, with a warning, instead of raising an error. See :ref:`the example <sphx_glr_auto_examples_how_to_benchmark_plot_failing_pipeline.py>` (:gh:`1465` by `Bruno Aristimunha`_).
+- Add ``on_few_trials="clip"`` to :class:`~moabb.evaluations.splitters.LearningCurveSplitter`: a ``per_class`` size above a session's smallest class is lowered to it instead of raising, and learning-curve results gain a ``data_size_value`` column with the requested size, which ``plot_critical_difference`` compares (:gh:`1371` by `Bhargav Kowshik`_).
+
+Bugs
+~~~~
+- Fix ``error_score`` being ignored when a pipeline fails during fitting: the error always stopped the whole evaluation, now the fold gets ``error_score`` and the error is logged, as documented (:gh:`1463` by `Ranjan Sharma`_).
+- Fix :class:`moabb.evaluations.CrossSessionEvaluation` and :class:`moabb.evaluations.CrossSubjectEvaluation` leaving the ``score_<metric>`` columns at ``NaN`` when a fold cannot be scored and the paradigm has several scorers: ``error_score`` is now assigned to every metric, as it already was to ``score`` and as the within-session and within-subject evaluations do (:gh:`1459` by `Egbertjing`_).
+- Fix :class:`moabb.pipelines.classification.SSVEP_TDCA` ignoring the noise covariance of real EEG: the regularization of the within-class scatter was the fixed value ``1e-6``, but the evaluations pass epochs in volts, where the whole scatter can be smaller. It is now relative to the power of the trials, so predictions no longer depend on the unit. Accuracy on 1 s trials of :class:`moabb.datasets.Nakanishi2015` changes from 0.29 to 0.86 for subject 2: delete cached TDCA results and re-run (:gh:`1456` by `Sinhal Joshi`_).
+- Fix adding results to an existing file when the extra columns have changed: values were stored by position, so they could land under another column's name; they are now matched by name (:gh:`1371` by `Bhargav Kowshik`_).
+- Fix evaluations removing incompatible datasets from the ``datasets`` list passed by the caller, so that a second evaluation given the same list skipped them, and adding their own columns to the caller's ``additional_columns`` list (:gh:`1457` by `Aditya Kumar`_).
+- Fix the fold average of :class:`moabb.evaluations.WithinSessionEvaluation` and :class:`moabb.evaluations.WithinSubjectEvaluation` replacing a metric that is ``NaN`` on a fold (e.g. ROC AUC on a single-class test fold) with the first metric's score when the paradigm has several scorers; the fold is now left out of that metric's average (:gh:`1460` by `Ranjan Sharma`_).
+- Fix ``moabb.analysis.plotting.codecarbon_plot`` leaving the accuracy vs emissions subplot empty when ``include_power_vs_score=True`` is passed without ``include_efficiency`` (:gh:`1449`).
+- Fix the per-subject figure of ``moabb.analysis.neural_signatures.generate_neural_signature`` being empty for cognitive datasets: it looked up PSD data while cognitive signatures store ERD/ERS time-frequency data, as motor imagery does (:gh:`1451`).
+- Fix ``moabb.analysis.plotting.dataset_bubble_plot`` raising ``IndexError`` when ``alphas`` has fewer than five values: the bubbles clamp the session count to the length of ``alphas``, the session legend now does the same (:gh:`1461`).
+- Fix :class:`moabb.pipelines.classification.SSVEP_TRCA` (``method="original"``), :class:`moabb.pipelines.classification.SSVEP_TRCA_R` and :class:`moabb.pipelines.classification.SSVEP_SSCOR` choosing filters without signal when channels are linearly dependent: one flat channel brought the accuracy down to chance, and an average reference lowered that of the TRCA classifiers. They also work with a single channel now. Delete cached results computed on such data and re-run (:gh:`1467` by `Sinhal Joshi`_).
+- Fix :class:`moabb.paradigms.MotorImagery` accepting datasets that have none of the requested ``events`` when ``n_classes`` is not given: loading such a dataset failed and stopped the whole evaluation, now it is left out with a warning (:gh:`1470`).
+- Fix the ``-v``/``--verbose`` and ``-d``/``--debug`` flags of the ``moabb`` command having no effect: they now set the log level to ``INFO`` and ``DEBUG`` (:gh:`1471` by `Junye Fang`_).
+- Fix fixed-interval windows losing a sample when ``length``, ``stride``, ``start_offset`` or ``stop_offset`` times the sampling rate falls just below a whole number in floating point (e.g. a stride of 2.3 s at 100 Hz): they are now rounded to the nearest sample (:gh:`1472`).
+
+Code health
+~~~~~~~~~~~
+- Fix ``test_within_session_evaluation_save_model`` looking in the within-session folder for every evaluation, so it could not notice model saving breaking for the within-subject, cross-session and cross-subject ones (:gh:`1454` by `Bhargav Kowshik`_).
+
+API changes
+~~~~~~~~~~~
+- Remove the dataset names deprecated since 1.0 and due for removal in 1.1: ``BNCI2014001``, ``BNCI2014002``, ``BNCI2014004``, ``BNCI2014008``, ``BNCI2014009``, ``BNCI2015001``, ``BNCI2015003`` and ``BNCI2015004``. Use the names with an underscore, such as :class:`moabb.datasets.BNCI2014_001` (:gh:`1466` by `Atomic00725`_).
 
 Version 1.8.1 (2026-12-20)
 --------------------------
@@ -873,7 +898,7 @@ Bugs
 - Creating stimulus channels in :class:`moabb.datasets.Zhou2016` and :class:`moabb.datasets.PhysionetMI` to allow braindecode compatibility (:gh:`669` by `Bruno Aristimunha`_)
 - Improving the CI (:gh:`686` by `Bruno Aristimunha`_)
 - Making the download test work again (:gh:`693` by `Bruno Aristimunha`_)
-- Fix the EpochSelectChannel that caused incorrect channel selection in `example <examples/plot_Hinss2021_classification.py>`__ (:gh:`685` by `AFF`)
+- Fix the EpochSelectChannel that caused incorrect channel selection in :doc:`example <auto_examples/advanced_examples/plot_hinss2021_classification>` (:gh:`685` by `AFF`)
 - Fixing the logger on the Stieger2021 and Wang2016 dataset (:gh:`693` by `Bruno Aristimunha`_)
 - Change the way of creating the path to the folder (:gh:`697` by `Sebastien Velut`_)
 - Fixing bug with braindecode and moabb datasets EPFLP300 (:gh:`696` by `Bruno Aristimunha`_)
@@ -981,10 +1006,10 @@ Enhancements
 - Adding example to load different type of models (:gh:`401` by `Bruno Aristimunha`_ and `Igor Carrara`_)
 - Add resting state paradigm with dataset and example (:gh:`400` by `Gregoire Cattan`_ and `Pedro L. C. Rodrigues`_)
 - Speeding the augmentation method by 400% with NumPy vectorization  (:gh:`419` by `Bruno Aristimunha`_)
-- Add possibility to convert datasets to BIDS, plus `example <examples/example_bids_conversion.py>`__ (PR :gh:`408`, PR :gh:`391` by `Pierre Guetschel`_ and `Bruno Aristimunha`_)
-- Allow caching intermediate processing steps on disk, plus `example <examples/example_disk_cache.py>`__ (PR :gh:`408`, issue :gh:`385` by `Pierre Guetschel`_)
+- Add possibility to convert datasets to BIDS, plus :doc:`example <auto_examples/data_management_and_configuration/plot_bids_conversion>` (PR :gh:`408`, PR :gh:`391` by `Pierre Guetschel`_ and `Bruno Aristimunha`_)
+- Allow caching intermediate processing steps on disk, plus :doc:`example <auto_examples/data_management_and_configuration/plot_disk_cache>` (PR :gh:`408`, issue :gh:`385` by `Pierre Guetschel`_)
 - Restructure the paradigms and datasets to move all preprocessing steps to ``moabb.datasets.preprocessing`` and as sklearn pipelines (PR :gh:`408` by `Pierre Guetschel`_)
-- Add :func:`moabb.paradigms.FixedIntervalWindowsProcessing` and :func:`moabb.paradigms.FilterBankFixedIntervalWindowsProcessing`, plus `example <examples/example_fixed_interval_windows.py>`__ (PR :gh:`408`, issue :gh:`424` by `Pierre Guetschel`_)
+- Add :func:`moabb.paradigms.FixedIntervalWindowsProcessing` and :func:`moabb.paradigms.FilterBankFixedIntervalWindowsProcessing`, plus :doc:`example <auto_examples/data_management_and_configuration/plot_fixed_interval_windows>` (PR :gh:`408`, issue :gh:`424` by `Pierre Guetschel`_)
 - Define :func:`moabb.paradigms.base.BaseProcessing`, common parent to :func:`moabb.paradigms.base.BaseParadigm` and :func:`moabb.paradigms.BaseFixedIntervalWindowsProcessing` (PR :gh:`408` by `Pierre Guetschel`_)
 - Allow passing a fixed processing pipeline to :func:`moabb.paradigms.base.BaseProcessing.get_data` and cache its result on disk (PR :gh:`408`, issue :gh:`367` by `Pierre Guetschel`_)
 - Update :func:`moabb.datasets.fake.FakeDataset`'s code to be unique for each parameter combination (PR :gh:`408` by `Pierre Guetschel`_)
@@ -1424,6 +1449,11 @@ API changes
 .. _ptlnextdoor: https://github.com/ptlnextdoor
 .. _Don Yin: https://github.com/Don-Yin
 .. _Morgan Hough: https://github.com/m9h
+.. _Aditya Kumar: https://github.com/Aditya-galaxy
 .. _Apoorv Saraogee: https://github.com/asaraog
-
+.. _Egbertjing: https://github.com/Egbertjing
+.. _Sinhal Joshi: https://github.com/Zephyr4772
+.. _Ranjan Sharma: https://github.com/Konseptt
+.. _Atomic00725: https://github.com/Atomic00725
+.. _Junye Fang: https://github.com/fjy1009
 .. _Angelic Charles: https://github.com/visionbyangelic
