@@ -589,6 +589,8 @@ for more info.
     features.AugmentedDataset
     features.StandardScaler_Epoch
     csp.TRCSP
+    cross_system.RecentredMDMM
+    cross_system.TranscendedMDM
     classification.SSVEP_CCA
     classification.SSVEP_TRCA
     classification.SSVEP_MsetCCA

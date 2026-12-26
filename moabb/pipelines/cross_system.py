@@ -12,11 +12,7 @@ of its training covariance matrices [Yger2020]_, after recentering the
 covariance matrices of each subject by their Riemannian mean, following
 Zanini et al. [Zanini2018]_. Recentering removes the subject-specific shift
 of the covariance distribution, which is the main obstacle when the training
-and test systems record different subjects. The plain masked-mean
-classifier stays in the tutorial instead of moving here: on heterogeneous real
-data its masked-mean descent does not converge, and recentering is what
-makes it run, so the plain version is a possible later addition, not part
-of this change.
+and test systems record different subjects.
 
 :class:`TranscendedMDM` does it the other way round [Rodrigues2021]_.
 Instead of cutting every trial down to the channels its system records, each
@@ -56,6 +52,7 @@ from pyriemann.classification import MDM
 from pyriemann.geometry.base import invsqrtm, powm
 from pyriemann.geometry.distance import distance_riemann
 from pyriemann.geometry.mean import maskedmean_riemann, mean_riemann
+from sklearn.utils.validation import check_consistent_length, check_is_fitted
 
 
 def _mask_matrix(mask):
@@ -63,18 +60,22 @@ def _mask_matrix(mask):
     return np.eye(len(mask))[:, mask]
 
 
-def _masked_block(cov, mask):
-    """Covariance matrix restricted to the channels a system records."""
-    matrix = _mask_matrix(mask)
-    return matrix.T @ cov @ matrix
+def _validate_masks(covs, masks):
+    masks = np.asarray(masks)
+    if covs.ndim != 3 or covs.shape[1] != covs.shape[2]:
+        raise ValueError("Expected square covariance matrices.")
+    if (
+        masks.dtype != bool
+        or masks.shape != covs.shape[:2]
+        or not masks.any(axis=1).all()
+    ):
+        raise ValueError("Each trial needs a nonempty boolean channel mask.")
+    return masks
 
 
-def _embed_block(block, mask, n_channels):
-    """Place a masked block back on the channel union, zero elsewhere."""
-    out = np.zeros((n_channels, n_channels))
-    idx = np.flatnonzero(mask)
-    out[np.ix_(idx, idx)] = block
-    return out
+def _check_target_batch(X):
+    if len(X) < 2:
+        raise ValueError("Transductive alignment needs at least two target trials.")
 
 
 def recenter_covariances(covs, masks, groups):
@@ -103,24 +104,22 @@ def recenter_covariances(covs, masks, groups):
     recentered : ndarray, shape (n_trials, n_channels, n_channels)
         Recentered covariance matrices on the channel union.
     """
-    covs = np.asarray(covs)
+    covs = np.asarray(covs, dtype=float)
+    masks = _validate_masks(covs, masks)
     groups = np.asarray(groups)
-    n_trials, n_channels, _ = covs.shape
+    if groups.ndim != 1:
+        raise ValueError("Group labels must be one-dimensional.")
+    check_consistent_length(covs, groups)
     recentered = np.zeros_like(covs)
     for group in np.unique(groups):
-        for mask in {tuple(mask) for mask in np.asarray(masks)[groups == group]}:
-            mask = np.asarray(mask, dtype=bool)
-            idx = np.flatnonzero(
-                (groups == group) & np.all(np.asarray(masks) == mask, axis=1)
-            )
-            blocks = np.stack([_masked_block(covs[i], mask) for i in idx])
-            center = mean_riemann(blocks)
-            whitener = invsqrtm(center)
-            for i in idx:
-                block = _masked_block(covs[i], mask)
-                recentered[i] = _embed_block(
-                    whitener @ block @ whitener, mask, n_channels
-                )
+        rows = np.flatnonzero(groups == group)
+        if not len(rows) or not np.all(masks[rows] == masks[rows[0]]):
+            raise ValueError("Each subject must have one channel mask.")
+        channels = np.flatnonzero(masks[rows[0]])
+        idx = np.ix_(rows, channels, channels)
+        blocks = covs[idx]
+        whitener = invsqrtm(mean_riemann(blocks))
+        recentered[idx] = whitener @ blocks @ whitener
     return recentered
 
 
@@ -142,44 +141,22 @@ def _held_out(devices, training_devices):
     return device
 
 
-class _MaskedMeanMDM(MDM):
-    """Minimum distance to masked Riemannian mean, kept private.
-
-    This is only the shared part of the recentred classifier below, not a
-    classifier of its own. ``masks`` maps each device to its boolean mask
-    on the channel union. The mask applied at prediction is the one of the
-    held-out device. To know the device of each training trial, and so the
-    held-out device, it requests the ``device`` metadata.
-    """
-
-    def __init__(self, masks=None, metric="riemann", n_jobs=1):
-        super().__init__(metric=metric, n_jobs=n_jobs)
-        self.masks = masks
-
-    def fit(self, X, y, *, device=None):
-        if device is None:
-            raise ValueError("This classifier needs the `device` metadata.")
-        X, y = np.asarray(X), np.asarray(y)
-        self.classes_ = np.unique(y)
-        self.target_ = _held_out(self.masks, device)
-        masks = [_mask_matrix(self.masks[d]) for d in device]
-        self.covmeans_ = np.stack(
-            [
-                maskedmean_riemann(X[y == c], [m for m, yi in zip(masks, y) if yi == c])
-                for c in self.classes_
-            ]
-        )
-        return self
-
-    def _predict_distances(self, X):
-        mask = _mask_matrix(self.masks[self.target_])
-        maskedX = mask.T @ np.asarray(X) @ mask
-        return np.stack(
-            [distance_riemann(maskedX, mask.T @ G @ mask) for G in self.covmeans_], axis=1
-        )
+def _training_masks(masks, device, X, y, subject):
+    if (
+        np.ndim(device) != 1
+        or np.ndim(y) != 1
+        or (subject is not None and np.ndim(subject) != 1)
+    ):
+        raise ValueError("Device, subject and class labels must be one-dimensional.")
+    check_consistent_length(X, y, device, subject)
+    if not masks or not set(device).issubset(masks):
+        raise ValueError("Provide masks for all training and target devices.")
+    target = _held_out(masks, device)
+    _validate_masks(X[:1], [masks[target]])
+    return target, _validate_masks(X, [masks[d] for d in device])
 
 
-class RecentredMDMM(_MaskedMeanMDM):
+class RecentredMDMM(MDM):
     """Minimum distance to masked mean, after recentering by subject.
 
     Each training subject's covariance matrices are recentered by their
@@ -192,7 +169,13 @@ class RecentredMDMM(_MaskedMeanMDM):
     how :class:`~moabb.evaluations.CrossSubjectEvaluation` scores a
     cross-system fold — one held-out subject/session per call — so do not
     mix trials of several subjects in a single ``predict`` call.
+    Supply at least two trials per prediction. ``masks`` maps device names
+    to boolean masks over the channel union.
     """
+
+    def __init__(self, masks=None):
+        super().__init__()
+        self.masks = masks
 
     def fit(self, X, y, *, device=None, subject=None):
         if device is None:
@@ -200,15 +183,32 @@ class RecentredMDMM(_MaskedMeanMDM):
         if subject is None:
             raise ValueError("RecentredMDMM needs the `subject` metadata.")
         X, y = np.asarray(X), np.asarray(y)
-        masks = [self.masks[d] for d in device]
+        target, masks = _training_masks(self.masks, device, X, y, subject)
         X = recenter_covariances(X, masks, subject)
-        return super().fit(X, y, device=device)
+        classes = np.unique(y)
+        self.covmeans_ = np.stack(
+            [
+                maskedmean_riemann(
+                    X[y == c], [_mask_matrix(mask) for mask in masks[y == c]], tol=1e-6
+                )
+                for c in classes
+            ]
+        )
+        self.classes_ = classes
+        self.target_ = target
+        return self
 
     def _predict_distances(self, X):
-        X = np.asarray(X)
-        masks = [self.masks[self.target_]] * len(X)
-        X = recenter_covariances(X, masks, np.zeros(len(X), dtype=int))
-        return super()._predict_distances(X)
+        check_is_fitted(self, "target_")
+        _check_target_batch(X)
+        mask = _mask_matrix(self.masks[self.target_])
+        blocks = mask.T @ np.asarray(X) @ mask
+        whitener = invsqrtm(mean_riemann(blocks))
+        centered = whitener @ blocks @ whitener
+        return np.stack(
+            [distance_riemann(centered, mask.T @ G @ mask) for G in self.covmeans_],
+            axis=1,
+        )
 
 
 def transcend_covariances(covs, masks):
@@ -239,16 +239,9 @@ def transcend_covariances(covs, masks):
     transcended : ndarray, shape (n_trials, n_channels, n_channels)
         SPD covariance matrices on the full channel union.
     """
-    covs = np.asarray(covs)
-    n_trials, n_channels, _ = covs.shape
-    transcended = np.zeros_like(covs)
-    for i in range(n_trials):
-        mask = np.asarray(masks[i], dtype=bool)
-        idx = np.flatnonzero(mask)
-        out = np.eye(n_channels)
-        out[np.ix_(idx, idx)] = _masked_block(covs[i], mask)
-        transcended[i] = out
-    return transcended
+    covs = np.asarray(covs, dtype=float)
+    masks = _validate_masks(covs, masks)
+    return np.where(masks[:, :, None] & masks[:, None, :], covs, np.eye(covs.shape[-1]))
 
 
 def match_statistics_covariances(covs, groups):
@@ -280,23 +273,28 @@ def match_statistics_covariances(covs, groups):
     matched : ndarray, shape (n_trials, n_channels, n_channels)
         Recentered and stretched covariance matrices.
     """
-    covs = np.asarray(covs)
+    covs = np.asarray(covs, dtype=float)
     groups = np.asarray(groups)
+    if groups.ndim != 1:
+        raise ValueError("Group labels must be one-dimensional.")
+    check_consistent_length(covs, groups)
     n_channels = covs.shape[-1]
     identity = np.eye(n_channels)
     matched = np.zeros_like(covs)
     for group in np.unique(groups):
         idx = np.flatnonzero(groups == group)
+        if not len(idx):
+            raise ValueError("Missing group label.")
         blocks = covs[idx]
         center = mean_riemann(blocks)
         whitener = invsqrtm(center)
-        centered = np.stack([whitener @ cov @ whitener for cov in blocks])
+        centered = whitener @ blocks @ whitener
         squared_distances = distance_riemann(
             centered, np.broadcast_to(identity, centered.shape), squared=True
         )
         dispersion = np.sqrt(np.mean(squared_distances))
-        if np.isfinite(dispersion) and dispersion > 0:
-            matched[idx] = np.stack([powm(cov, 1.0 / dispersion) for cov in centered])
+        if dispersion > np.sqrt(np.finfo(float).eps):
+            matched[idx] = powm(centered, 1.0 / dispersion)
         else:
             matched[idx] = centered
     return matched
@@ -323,6 +321,8 @@ class TranscendedMDM(MDM):
     which is how :class:`~moabb.evaluations.CrossSubjectEvaluation`
     scores a cross-system fold — one held-out subject/session per call —
     so don't mix trials from several subjects in one ``predict`` call.
+    Supply at least two trials when matching statistics. ``masks`` maps
+    device names to boolean masks over the channel union.
     """
 
     def __init__(self, masks=None, metric="riemann", n_jobs=1):
@@ -333,8 +333,7 @@ class TranscendedMDM(MDM):
         if device is None:
             raise ValueError("TranscendedMDM needs the `device` metadata.")
         X, y = np.asarray(X), np.asarray(y)
-        self.target_ = _held_out(self.masks, device)
-        masks = [self.masks[d] for d in device]
+        self.target_, masks = _training_masks(self.masks, device, X, y, subject)
         X = transcend_covariances(X, masks)
         self._match_statistics_ = subject is not None
         if self._match_statistics_:
@@ -342,9 +341,11 @@ class TranscendedMDM(MDM):
         return super().fit(X, y)
 
     def _predict_distances(self, X):
+        check_is_fitted(self, "covmeans_")
         X = np.asarray(X)
         masks = [self.masks[self.target_]] * len(X)
         X = transcend_covariances(X, masks)
         if self._match_statistics_:
+            _check_target_batch(X)
             X = match_statistics_covariances(X, np.zeros(len(X), dtype=int))
         return super()._predict_distances(X)

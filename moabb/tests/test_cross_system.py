@@ -120,13 +120,6 @@ def test_recentred_mdmm_requires_device_and_subject():
         RecentredMDMM(masks=MASKS).fit(X, y, device=devices)
 
 
-def test_recentred_mdmm_fit_predict():
-    X, y, devices, subjects, X_test, y_test, test_subjects = _make_benchmark()
-    clf = RecentredMDMM(masks=MASKS).fit(X, y, device=devices, subject=subjects)
-    assert clf.predict(X_test[test_subjects == 3]).shape == (50,)
-    assert set(np.unique(clf.predict(X_test))) <= {0, 1}
-
-
 def test_recentred_mdmm_recovers_class_signal_under_subject_shift():
     X, y, devices, subjects, X_test, y_test, test_subjects = _make_benchmark()
     recentred = RecentredMDMM(masks=MASKS).fit(X, y, device=devices, subject=subjects)
@@ -193,7 +186,7 @@ def test_transcended_mdm_fit_predict_without_subject():
     X, y, devices, _, X_test, y_test, test_subjects = _make_benchmark()
     clf = TranscendedMDM(masks=MASKS).fit(X, y, device=devices)
     assert clf.predict(X_test[test_subjects == 3]).shape == (50,)
-    assert set(np.unique(clf.predict(X_test))) <= {0, 1}
+    assert clf.predict(X_test[:1]).shape == (1,)
 
 
 def test_transcended_mdm_recovers_class_signal_under_subject_shift():
@@ -203,3 +196,47 @@ def test_transcended_mdm_recovers_class_signal_under_subject_shift():
         _accuracy_per_subject(transcended, X_test, y_test, test_subjects)
     )
     assert transcended_acc >= 0.9
+
+
+@pytest.mark.parametrize("classifier", [RecentredMDMM, TranscendedMDM])
+def test_transductive_predictions_by_subject(classifier):
+    X, y, devices, subjects, test, _, target = _make_benchmark()
+    clf = classifier(masks=MASKS).fit(X, y, device=devices, subject=subjects)
+    for subject in np.unique(target):
+        batch = test[target == subject]
+        proba = clf.predict_proba(batch)
+        assert proba.shape == (len(batch), 2)
+        np.testing.assert_allclose(proba.sum(axis=1), 1)
+        np.testing.assert_array_equal(clf.predict(batch), proba.argmax(axis=1))
+    with pytest.raises(ValueError, match="at least two"):
+        clf.predict(test[:1])
+
+
+@pytest.mark.parametrize("classifier", [RecentredMDMM, TranscendedMDM])
+def test_training_metadata(classifier):
+    X, y, devices, subjects, *_ = _make_benchmark()
+    clf = classifier(masks=MASKS)
+    with pytest.raises(ValueError, match="inconsistent"):
+        clf.fit(X, y, device=devices, subject=subjects[:-1])
+    with pytest.raises(ValueError, match="one-dimensional"):
+        clf.fit(X, y, device=devices[:, None], subject=subjects)
+    with pytest.raises(ValueError, match="one-dimensional"):
+        clf.fit(X, y, device=devices, subject=subjects[:, None])
+    with pytest.raises(ValueError, match="training and target"):
+        clf.fit(X, y, device=["missing"] * len(X), subject=subjects)
+    for bad in (np.ones(5, int), np.zeros(5, bool), np.ones(3, bool)):
+        with pytest.raises(ValueError, match="channel mask"):
+            classifier(masks={**MASKS, "C": bad}).fit(
+                X, y, device=devices, subject=subjects
+            )
+
+
+def test_mixed_montages_within_subject_raise():
+    with pytest.raises(ValueError, match="one channel mask"):
+        recenter_covariances(np.zeros((2, 5, 5)), [MASKS["A"], MASKS["B"]], [1, 1])
+
+
+def test_zero_dispersion_stays_at_identity():
+    covs = np.stack([_spd(np.random.default_rng(6), 5)] * 3)
+    matched = match_statistics_covariances(covs, [1, 1, 2])
+    np.testing.assert_allclose(matched, np.stack([np.eye(5)] * 3), atol=1e-12)

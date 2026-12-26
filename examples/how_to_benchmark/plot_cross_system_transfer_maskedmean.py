@@ -65,8 +65,8 @@ from moabb.pipelines.cross_system import RecentredMDMM, TranscendedMDM
 #
 # We simulate three systems. The two source systems record seven channels
 # each, but not the same ones. The target system records six channels: only
-# Cz and Pz are recorded by both sources, while C3 and P3 are recorded by
-# Source 1 only, and C4 and P4 by Source 2 only. The three systems also have
+# Cz and Pz are recorded by both sources, while C4 and P3 are recorded by
+# Source 1 only, and C3 and P4 by Source 2 only. The three systems also have
 # different sampling rates.
 #
 # Each simulated dataset is recorded with its own device, given by
@@ -101,7 +101,11 @@ datasets = {
 }
 
 info = mne.create_info(union, sfreq=128, ch_types="eeg")
-info.set_montage("standard_1020")
+info.set_montage(
+    "colin27_1020"
+    if "colin27_1020" in mne.channels.get_builtin_montages()
+    else "standard_1020"
+)
 
 PRESENT, ABSENT = "#2CA02C", "white"
 
@@ -314,9 +318,13 @@ class MDMM(MDM):
         self.classes_ = np.unique(y)
         self.target_ = held_out(self.masks, device)
         masks = [self._mask(d) for d in device]
-        self.covmeans_ = np.stack(
+        # The optimizer starts at identity and uses an absolute tolerance.
+        scale = np.trace(X, axis1=1, axis2=2).sum() / sum(m.shape[1] for m in masks)
+        self.covmeans_ = scale * np.stack(
             [
-                maskedmean_riemann(X[y == c], [m for m, yi in zip(masks, y) if yi == c])
+                maskedmean_riemann(
+                    X[y == c] / scale, [m for m, yi in zip(masks, y) if yi == c], tol=1e-5
+                )
                 for c in self.classes_
             ]
         )
@@ -528,7 +536,7 @@ pool = CompoundDataset(
         for ds in datasets.values()
         for subject in ds.subject_list
     ],
-    code="CompoundDatasetCrossSystem",
+    code="CompoundDataset-cross-system",
     interval=datasets["Target"].interval,
 )
 
